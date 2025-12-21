@@ -118,51 +118,100 @@ export default function Navbar() {
       return;
     }
     
-    // Razorpay amount needs to be in paise/cents.
-    // INR amount * 100, USD amount * 100 (for cents).
-    const amountInSmallestUnit = selectedPlan.price * 100;
-    
-    const razorpay = new window.Razorpay({
-      key: keyId,
-      amount: amountInSmallestUnit, 
-      currency: selectedPlan.currency, 
-      name: "Yoga Flow Membership",
-      description: `${selectedPlan.label} - Access all classes`,
-      handler: (response) => {
-        console.log("Payment successful:", response);
-        setIsLoadingPayment(false);
-        setIsPaymentModalOpen(false);
-        router.push("/classes?payment=success");
-      },
-      prefill: {
-        name: "",
-        email: "",
-        contact: "",
-      },
-      notes: {
-        source: "Navbar Join Classes CTA",
-        plan: selectedPlan.id,
-      },
-      theme: {
-        color: "#14b8a6",
-      },
-      modal: {
-        ondismiss: () => {
-          setIsLoadingPayment(false);
-          setIsPaymentModalOpen(false);
-        },
-      },
-    });
-
-    razorpay.on("payment.failed", () => {
-      setPaymentError("Payment was not completed. Please try again.");
-      setIsLoadingPayment(false);
-    });
-
     try {
+      // Step 1: Create order on backend
+      const amountInSmallestUnit = selectedPlan.price * 100;
+      const createOrderResponse = await fetch('/api/razorpay/create-order', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: amountInSmallestUnit,
+          currency: selectedPlan.currency,
+          planId: selectedPlan.id,
+          planLabel: selectedPlan.label,
+        }),
+      });
+
+      const orderData = await createOrderResponse.json();
+
+      if (!createOrderResponse.ok || !orderData.success) {
+        throw new Error(orderData.error || 'Failed to create order');
+      }
+
+      // Step 2: Open Razorpay checkout with order ID
+      const razorpay = new window.Razorpay({
+        key: keyId,
+        amount: orderData.amount,
+        currency: orderData.currency,
+        order_id: orderData.orderId,
+        name: "Yoga Flow Membership",
+        description: `${selectedPlan.label} - Access all classes`,
+        handler: async (response) => {
+          try {
+            // Step 3: Verify payment on backend
+            const verifyResponse = await fetch('/api/razorpay/verify-payment', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+              }),
+            });
+
+            const verifyData = await verifyResponse.json();
+
+            if (!verifyResponse.ok || !verifyData.success) {
+              setPaymentError("Payment verification failed. Please contact support.");
+              setIsLoadingPayment(false);
+              return;
+            }
+
+            // Payment successful and verified
+            console.log("Payment successful:", response);
+            setIsLoadingPayment(false);
+            setIsPaymentModalOpen(false);
+            router.push("/classes?payment=success");
+          } catch (error) {
+            console.error("Payment verification error:", error);
+            setPaymentError("Payment verification failed. Please contact support.");
+            setIsLoadingPayment(false);
+          }
+        },
+        prefill: {
+          name: "",
+          email: "",
+          contact: "",
+        },
+        notes: {
+          source: "Navbar Join Classes CTA",
+          plan: selectedPlan.id,
+        },
+        theme: {
+          color: "#14b8a6",
+        },
+        modal: {
+          ondismiss: () => {
+            setIsLoadingPayment(false);
+            setIsPaymentModalOpen(false);
+          },
+        },
+      });
+
+      razorpay.on("payment.failed", (response: any) => {
+        console.error("Payment failed:", response);
+        setPaymentError(`Payment failed: ${response.error?.description || "Please try again."}`);
+        setIsLoadingPayment(false);
+      });
+
       razorpay.open();
-    } catch {
-      setPaymentError("Unable to initiate payment. Please try again.");
+    } catch (error: any) {
+      console.error("Payment initiation error:", error);
+      setPaymentError(error.message || "Unable to initiate payment. Please try again.");
       setIsLoadingPayment(false);
     }
   }, [loadRazorpayScript, router, selectedCountry, selectedPlanId]);
